@@ -20,8 +20,10 @@ Uppon successful completion of a methddRAD run bismark type of files will be cre
 ### How to run the software
 
 ```
-usage: julia ./run_methddRAD.jl [-m MERGED_BAM] -b BAM_FILES -s SAMPLES
-                        [--guided] [--genome GENOME] [-h]
+usage: 
+
+julia run_methddRAD.jl [-m MERGED_BAM] -b BAM_FILES -s SAMPLES [--guided] [--genome GENOME] [--depth-quantile DEPTH-QUANTILE] [--min-occupancy MIN-OCCUPANCY]
+
 
 Get methylation estimates from methddRAD type of data
 
@@ -36,7 +38,13 @@ optional arguments:
   --guided              Prior information about the expected cutting
                         sites in the genome
   --genome GENOME       Provide the reference genome file
+
+  --depth-quantile      Reference depth quantile for outlier mitigation (0, 1].
+            
+  --min-occupancy       Minimum proportion of samples with positive depth.
+
   -h, --help            show this help message and exit
+
 
 To follow the 1st analysis approach approach use the flag -m. In this case the --guided and --genome flags are not to be used.
 
