@@ -13,7 +13,7 @@ function bam_to_bed_temp(bam::AbstractString)
         while !eof(reader)
             empty!(record)
             read!(reader, record)
-            if !BAM.ismapped(record) || !startswith(BAM.refname(record),"CM") || !(0 < BAM.templength(record) <= 600)
+            if !BAM.ismapped(record) || !(0 < BAM.templength(record) <= 600)  # || !startswith(BAM.refname(record),"CM")
                 continue
             end
             Chr=BAM.refname(record) 

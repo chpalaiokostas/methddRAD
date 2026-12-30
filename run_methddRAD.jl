@@ -26,7 +26,7 @@ function parse_commandline()
             required = false
             arg_type = String
         "--bam_files","-b"
-            help = "Provide the directory where the bam files are located."
+            help = "Text file containing paths to BAM files, one per line."
             required = true
             arg_type = String
         "--samples","-s"
@@ -40,6 +40,15 @@ function parse_commandline()
             help = "Provide the reference genome file"
             required = false
             arg_type = String
+        "--depth-quantile"
+            help = "Reference depth quantile for outlier mitigation (0, 1]."
+            arg_type = Float64
+            default = 1.0
+        "--min-occupancy"
+            help = "Minimum proportion of samples with positive depth."
+            arg_type = Float64
+            default = 0.0
+        
     end
     return parse_args(s)
 end
@@ -47,74 +56,102 @@ end
 function main()
     parsed_args = parse_commandline()
     println("✅ Arguments parsed. Activating environment and loading packages...")
+    
+    depth_quantile = parsed_args["depth-quantile"]
+    @assert 0 < depth_quantile <= 1
+    println("Reference depth quantile: ", depth_quantile)
+    
+    min_occupancy= parsed_args["min-occupancy"]
 
     if !parsed_args["guided"] && isnothing(parsed_args["merged_bam"])
         error("The --merged_bam is needed when not using --guided")
     end
-
+    
     if parsed_args["guided"] && isnothing(parsed_args["genome"])
-        error("The --genomed is needed when using --guided")
+        error("The --genome is needed when using --guided")
     end
+    
+    bam_list = abspath(parsed_args["bam_files"])  # Read BAM paths from text file
+    bams = filter(x -> !isempty(x), strip.(readlines(bam_list)))
 
-    bam_dir = abspath(parsed_args["bam_files"]) # directory of bam files
-    if isdir(bam_dir)
-        bams = readdir(bam_dir)
-        filter!(x -> endswith(x,"bam"),bams)
-    else
-        println("Need the directory with the bam files")
-        exit()
-    end
+    bams = [isabspath(bam) ? normpath(bam) : normpath(joinpath(dirname(bam_list), bam)) for bam in bams]
+
+    @assert !isempty(bams) "No BAM files provided"
+    @assert all(isfile, bams) "One or more BAM files do not exist"
+    @assert allunique(basename.(bams)) "Duplicate BAM filenames"
 
     samples = readlines(parsed_args["samples"]) # file with sample names
 
-    # create pseudo bed files for each sample
-    @threads for bam in string.(bam_dir,bams)
+    @assert length(samples) == length(bams) "BAM and sample counts differ"
+    @assert allunique(samples) "Duplicate sample names"
+
+    println("✅ Loaded $(length(bams)) BAM files")
+
+    # Create pseudo BED files for each sample
+    @threads for bam in bams
         bam_to_sorted_bed(bam)
     end
 
     if !parsed_args["guided"]
-        println("Will run a denovo approach to create a catalog with observed sites")
-        merged_bam = parsed_args["merged_bam"] # merged bam file
+        println("Will run a de novo approach to create a catalogue with observed sites")
+        merged_bam = parsed_args["merged_bam"]
 
         merged_catalog(merged_bam)
-        catalog = "catalog_genomic_locations.bed" # expected name from merged_catalog
+        catalog = "catalog_genomic_locations.bed"
         catalog_locations = nothing
 
-        try 
-            isfile(catalog)
-            println("✅ Successfully created the catalog with the genomic locations")
-            catalog_locations = DataFrame(CSV.File(catalog,header=[:Chrom,:Start,:End,:Range,:Empty,:Strand]))
+        try
+            isfile(catalog) || error("Catalogue file not found")
+            println("✅ Successfully created the catalogue with genomic locations")
+            catalog_locations = DataFrame(CSV.File(catalog, header=[:Chrom, :Start, :End, :Range, :Empty, :Strand]))
         catch e
-            println("❌ Error during catalog creation", e)
+            println("❌ Error during catalogue creation", e)
             exit(1)
         end
 
-        matrix = zeros(Int,nrow(catalog_locations),length(samples)) 
-        df_counts = hcat(catalog_locations,DataFrame(matrix,samples))
+        matrix = zeros(Int, nrow(catalog_locations), length(samples))
+        df_counts = hcat(catalog_locations, DataFrame(matrix, samples))
 
-        features = Dict(key_name = string(seqname(record),":",leftposition(record),"-",rightposition(record)) => 0 
+        features = Dict(key_name = string(seqname(record), ":", leftposition(record), "-", rightposition(record)) => 0
                                 for record in BED.Reader(open(catalog)))
+        
         #features = Dict(key_name = string(seqname(record),":",leftposition(record),"-",rightposition(record)) => 0 
         #                    for record in BED.Reader(open("catalog_genomic_locations.bed")))
         for sample in samples
-            feature_counts!(sample,catalog,df_counts,features)
+            feature_counts!(sample, catalog, df_counts, features)
         end
 
-        CSV.write("feature_counts_raw.txt",df_counts,delim="\t")
-        normalize_plus_bismark(df_counts)
+        CSV.write("feature_counts_raw.txt", df_counts, delim="\t")
+        normalize_cut_sites_bismark(df_counts; depth_quantile=depth_quantile, min_occupancy=min_occupancy)
+
     else
         fasta = parsed_args["genome"]
         cut_sites = all_cut_sites(fasta)
-        df_cut_sites = CSV.read("cut_sites.csv",DataFrame)
-        matrix = zeros(Int,length(cut_sites),length(samples)) 
-        df_counts = hcat(df_cut_sites,DataFrame(matrix,samples))
+        df_cut_sites = CSV.read("cut_sites.csv", DataFrame)
+        matrix = zeros(Int, length(cut_sites), length(samples))
+        df_counts = hcat(df_cut_sites, DataFrame(matrix, samples))
 
-        for sample in samples
-            count_meth_sites!(sample,cut_sites,df_counts)
+        # coordinate index
+        index = Dict{String, Dict{Int, Int}}()
+        
+        for (j, (chr, pos)) in enumerate(zip(df_counts.Chrom, df_counts.Pos))
+        
+            sites = get!(index, String(chr)) do
+                Dict{Int, Int}()
+            end
+        
+            sites[Int(pos)] = j
+        end
+        
+        # Preallocate column references before multithreading
+        columns = [df_counts[!, sample] for sample in samples]
+        
+        @threads for i in eachindex(samples)
+            count_meth_sites!(samples[i], index, columns[i])
         end
 
-        CSV.write("feature_counts_raw.txt",df_counts,delim="\t")
-        normalize_cut_sites_bismark(df_counts)
+        CSV.write("feature_counts_raw.txt", df_counts, delim="\t")
+        normalize_cut_sites_bismark(df_counts; depth_quantile=depth_quantile, min_occupancy=min_occupancy)
     end
 end
 

@@ -1,40 +1,37 @@
 export count_meth_sites!
 
 """
-    filter_and_count_records(bed_file::String, cut_sites::Dict{String, Set{Int}}, output_dir::String, counts::Dict)
+    count_meth_sites!(sample, index, counts)
 
-Filters a pseudo BED file and simultaneously counts records associated with each cut site.
-A record is counted for a cut site if its start or end position matches it.
-If a record matches two sites (start and end), it is counted for both.
+Count pseudo-BED fragment endpoints matching reference cut sites
+using a shared coordinate index and a preallocated count vector.
 """
-function count_meth_sites!(sample::AbstractString, cut_sites::Set, df::DataFrame)
-    sample_name = string(sample,".bed")
-    counts = Dict()
-    temp_dict = Dict(record => 0 for record in (cut_sites))
+function count_meth_sites!(sample::AbstractString, index::Dict{String, Dict{Int, Int}}, counts::AbstractVector{<:Integer})
+
+    sample_name = string(sample, ".bed")
+
+    fill!(counts, 0)
+
     reader = open(BED.Reader, sample_name)
+
     println("Processing $sample_name")
-    for record in reader 
-        is_match_found = false
-        #start_site = string(BED.chrom(record),":",)
-        chr = BED.chrom(record)
-        start_site = BED.chromstart(record) + 1
-        chr_start = string(chr,":",start_site)
-        if chr_start in cut_sites
-            temp_dict[chr_start] += 1
-        end
 
-        end_site = BED.chromend(record) - 1
-        chr_end = string(chr,":",end_site)
-        if chr_end in cut_sites
-                temp_dict[chr_end] += 1
+    try
+        for record in reader
+
+            sites = get(index, BED.chrom(record), nothing)
+            isnothing(sites) && continue
+
+            j = get(sites, BED.chromstart(record) + 1, 0)
+            j > 0 && (counts[j] += 1)
+
+            j = get(sites, BED.chromend(record) - 1, 0)
+            j > 0 && (counts[j] += 1)
+
         end
+    finally
+        close(reader)
     end
-    close(reader)
-    temp_df = DataFrame(Chrom=[split(key,":")[1] for key in keys(temp_dict)],
-                        Pos=[split(key,":")[2] for key in keys(temp_dict)], 
-                        Counts=[temp_dict[key] for key in keys(temp_dict)])
-    sort!(temp_df,[:Chrom,:Pos])
-    rename!(temp_df, "Counts" => sample)
-    df[!,sample] = temp_df[!,sample]
-end
 
+    return nothing
+end

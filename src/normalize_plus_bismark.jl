@@ -33,12 +33,17 @@ function normalize_plus_bismark(df::DataFrame; depth_quantile::Real=1.0)
 end
 
 
-function normalize_cut_sites_bismark(df::DataFrame; depth_quantile::Real=1.0)
+function normalize_cut_sites_bismark(df::DataFrame; depth_quantile::Real=1.0, min_occupancy::Real=0.0)
     @assert 0 < depth_quantile <= 1
 
     sample_names = names(df, Not(r"Chrom|Pos"))
 
-    df_filtered = df[sum.(eachrow(df[!, sample_names])) .>= 10, :]
+    @assert 0 <= min_occupancy <= 1
+    
+    counts = df[!, sample_names]
+    occupancy = map(row -> count(>(0), row) / length(row), eachrow(counts))
+    
+    df_filtered = df[(occupancy .>= min_occupancy) .& (sum.(eachrow(counts)) .>= 10), :]
 
     meth_counts_norm = mapcols(col -> col .* 1_000_000 / sum(col), df_filtered, cols=sample_names)
 
